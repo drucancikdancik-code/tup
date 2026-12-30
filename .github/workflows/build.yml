@@ -1,0 +1,81 @@
+name: Build Godot Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: 4.7.2
+      RELEASE_NAME: stable
+      EXPORT_NAME: game.apk
+
+    steps:
+      - name: Скачивание репозитория
+        uses: actions/checkout@v4
+
+      - name: Распаковка архива с проектом
+        run: |
+          unzip -o gamejeme.zip -d .
+
+      - name: Включение сжатия текстур ETC2/ASTC для Android
+        run: |
+          python3 -c '
+          with open("project.godot", "r", encoding="utf-8") as f:
+              text = f.read()
+          if "import_etc2_astc" not in text:
+              if "[rendering]" in text:
+                  text = text.replace("[rendering]", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true", 1)
+              else:
+                  text += "\n[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n"
+          with open("project.godot", "w", encoding="utf-8") as f:
+              f.write(text)
+          '
+
+      - name: Настройка Android SDK и Debug Keystore
+        run: |
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Установка Godot и шаблонов экспорта
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GODOT_VERSION}-${RELEASE_NAME}"
+          gh release download "$TAG" --repo godotengine/godot -p "Godot_v${TAG}_linux.x86_64.zip"
+          unzip -q "Godot_v${TAG}_linux.x86_64.zip"
+          mv "Godot_v${TAG}_linux.x86_64" /usr/local/bin/godot
+          chmod +x /usr/local/bin/godot
+
+          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VERSION}.${RELEASE_NAME}
+          gh release download "$TAG" --repo godotengine/godot -p "Godot_v${TAG}_export_templates.tpz"
+          unzip -q "Godot_v${TAG}_export_templates.tpz"
+          mv templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.${RELEASE_NAME}/
+
+      - name: Настройка путей Android в редакторе Godot
+        run: |
+          mkdir -p ~/.config/godot
+          cat <<EOF > ~/.config/godot/editor_settings-4.tres
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "/usr/local/lib/android/sdk"
+          export/android/debug_keystore = "$(pwd)/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Импорт ресурсов и экспорт в APK
+        run: |
+          mkdir -p build/android
+          godot --headless --import
+          godot --headless --verbose --export-debug "Android" build/android/${EXPORT_NAME}
+
+      - name: Загрузка готового APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: "**/*.apk"
